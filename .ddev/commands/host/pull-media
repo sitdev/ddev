@@ -8,7 +8,9 @@ check_command_existence() {
 # Function to validate SSH connection using a custom config
 validate_ssh_connection() {
   local ssh_config_file="$1/config/host-config"
-  [[ -f "$ssh_config_file" ]] && ssh -o BatchMode=yes -o ConnectTimeout=2 -v -F "$ssh_config_file" "$2" 2>&1 | grep -q "Connection established."
+  # Run a no-op: with no command, a key that can log in opens an interactive
+  # shell whose output goes into the pipe, and the script hangs silently.
+  [[ -f "$ssh_config_file" ]] && ssh -n -o BatchMode=yes -o ConnectTimeout=2 -v -F "$ssh_config_file" "$2" true 2>&1 | grep -q "Connection established."
 }
 
 # Exit script if not running on macOS
