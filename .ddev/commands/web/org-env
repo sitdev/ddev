@@ -10,11 +10,10 @@
 #
 #   1. .conf/org.env         per-project override
 #   2. ~/.sitchco/org.env    per-machine drop via ~/.ddev/homeadditions
-#   3. sitdev/workflow-support   Situation org members; needs `ddev auth ssh`
 #
-# A file that is present always wins over the clone, so an organization
-# running its own license keys never needs Situation org access at all. The
-# tradeoff is that a provided file is authoritative and never refreshes —
+# With neither, `ddev org-env`, the host command of the same name, first
+# writes the machine drop from the org's store with the person's
+# deploy-reader key. A provided file is authoritative and never refreshes —
 # `ddev secrets-check` reports which source won.
 
 set -u
@@ -40,18 +39,8 @@ if [ -f "$GLOBAL_SRC" ]; then
   exit 0
 fi
 
-# Nothing provided locally — fall through to the org clone.
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-
-if git clone -q --depth 1 git@github.com:sitdev/workflow-support.git "$tmp" 2>/dev/null &&
-  [ -f "$tmp/config/org.env" ]; then
-  install_layer "$tmp/config/org.env"
-  exit 0
-fi
-
-# The post-start hook runs on every start, including before the first
-# `ddev auth ssh`, so it passes --quiet rather than nagging each time.
+# The post-start hook runs on every start, so it passes --quiet rather than
+# nagging each time.
 [ -n "$quiet" ] && exit 0
 
 cat >&2 <<EOM
@@ -59,7 +48,8 @@ cat >&2 <<EOM
 org-env: no shared org config layer available. The site will run without org
 license keys (ACF Pro, Gravity Forms, WP Migrate, Postmark).
 
-  Situation developers: load your ssh agent, then 'ddev auth ssh && ddev org-env'.
+  Situation developers: save your deploy-reader key at
+  ~/.config/devops/deploy-reader.json, then run 'ddev org-env'.
 
   Everyone else: obtain org.env through secure delivery and place it at
 

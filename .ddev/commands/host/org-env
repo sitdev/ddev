@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+
+## Description: Install the shared org config layer above the webroot
+## Usage: org-env [--quiet]
+## Flags: [{"Name":"quiet","Usage":"Suppress the guidance message when no source is available"}]
+
+# `ddev org-env` runs this host command rather than the container installer
+# of the same name in commands/web, which the post-start hook calls by path.
+# The container has no deploy-reader key, so when neither .conf/org.env nor
+# the machine file exists, this reads org.env from the org's store and
+# writes the machine file. ddev copies that into a project only at start,
+# so a running container is handed it as well.
+
+project_file="${DDEV_APPROOT:-.}/.conf/org.env"
+machine_file="$HOME/.ddev/homeadditions/.sitchco/org.env"
+quiet=
+[ "${1:-}" = "--quiet" ] && quiet=1
+
+if [ ! -f "$project_file" ] && [ ! -f "$machine_file" ]; then
+  # shellcheck source=.ddev/commands/host/.store-reader
+  source "$(dirname "${BASH_SOURCE[0]}")/.store-reader"
+  # No deploy reads org-env, so its latest version is safe to install.
+  if store_read org-env latest; then
+    text=$(store_payload; printf x)
+    text=${text%x}
+    # noclobber, so a machine file that appeared meanwhile is never overwritten
+    if [ -n "$text" ] && (umask 077; mkdir -p "$(dirname "$machine_file")" && set -C && printf '%s' "$text" > "$machine_file") 2>/dev/null; then
+      ddev exec 'umask 077; mkdir -p ~/.sitchco && cat > ~/.sitchco/org.env' < "$machine_file" 2>/dev/null
+      [ -z "$quiet" ] && echo "org-env: wrote ~/.ddev/homeadditions/.sitchco/org.env from the org's store"
+    fi
+  elif [ -z "$quiet" ]; then
+    echo "org-env: org.env was not read from the org's store: $STORE_WHY" >&2
+  fi
+fi
+
+exec ddev exec /mnt/ddev_config/commands/web/org-env "$@"

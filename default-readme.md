@@ -15,7 +15,8 @@ This project uses DDEV and Make to standardize the local development environment
    ~/.ddev/homeadditions/.composer/auth.json
    ```
    This is a one-time placement per machine. Developers inside the organization
-   can skip this — `make dev` fetches both automatically.
+   can skip this — with their deploy-reader key at
+   `~/.config/devops/deploy-reader.json`, `make dev` fetches both automatically.
 4. **Run the main development command:**
    ```shell
    make dev

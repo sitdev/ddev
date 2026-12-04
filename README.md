@@ -39,9 +39,10 @@ If your project does not have a Makefile yet, run the following inside your proj
 ### Credentials
 
 Projects need an `org.env` and an `auth.json` to pull private packages and
-license the plugins they depend on. Situation developers get both automatically
-via `ddev auth ssh`. Developers outside the organization are given the files
-directly — see [Local credentials](docs/credentials.md) for where to place them.
+license the plugins they depend on. Situation developers get both automatically,
+`org.env` with their deploy-reader key and `auth.json` via `ddev auth ssh`.
+Developers outside the organization are given the files directly — see
+[Local credentials](docs/credentials.md) for where to place them.
 
 Run `ddev secrets-check` at any time to see what is in use and what is missing.
 

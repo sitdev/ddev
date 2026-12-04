@@ -7,7 +7,8 @@ Two files are needed to run a project locally:
 | `org.env` | License keys and policy flags — ACF Pro, Gravity Forms, WP Migrate, Postmark |
 | `auth.json` | Composer credentials for the private package repository |
 
-Situation developers get both automatically from the org repositories. Everyone
+Situation developers get both automatically: `org.env` from the org's store
+with their deploy-reader key, and `auth.json` from the org repository. Everyone
 else is given the files directly through secure delivery, and places them by
 hand — once per machine.
 
@@ -58,21 +59,23 @@ first hit:
 
 1. `.conf/` in the project
 2. `~/.ddev/homeadditions/` on the machine
-3. A clone from the Situation org repository
+3. The org's copy: `ddev org-env` reads `org.env` from the org's store and
+   writes it to `~/.ddev/homeadditions/.sitchco/`; `ddev composer-auth` clones
+   the org repository
 
-Because a provided file wins over the clone, an organization running its own
-keys never needs Situation org access. The tradeoff is that a provided file is
-authoritative and never refreshes — when keys rotate, replace the file. Run
+Because a provided file wins over the org's copy, an organization running its
+own keys never needs Situation org access. The tradeoff is that a provided file
+is authoritative and never refreshes — when keys rotate, replace the file. Run
 `ddev secrets-check` to see which source is actually in use.
 
 ## Situation developers
 
-Nothing changes. Load your ssh agent and run:
+Save the deploy-reader key you were given at
+`~/.config/devops/deploy-reader.json`, mode 600, and load your ssh agent.
+`make start` then writes `org.env` from the org's store and runs
+`ddev auth ssh` for `auth.json`.
 
-```shell
-ddev auth ssh
-```
-
-`make start` does this for you. If you have previously dropped a file into
-`.conf/` or `homeadditions/`, that file takes precedence over the org clone —
-remove it to go back to the org copy.
+The machine file the store writes is never overwritten, so when the org's
+keys rotate, delete `~/.ddev/homeadditions/.sitchco/org.env` and run
+`ddev org-env`. A file you dropped into `.conf/` yourself takes precedence
+over it.
