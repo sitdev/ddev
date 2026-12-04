@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+
+# Reads one version of an entry in the deploy secret store (Google Secret
+# Manager) with the person's read-only deploy-reader key. Sourced by
+# pull-media, and on sitchco by org-env. macOS's own openssl, curl and plutil
+# are called by path, since Homebrew's come first on PATH. The key, the
+# signed assertion, the token and the payload pass through pipes only, never
+# a command line, a file or the screen. The project is the key's own, so
+# this public file names none.
+# shellcheck disable=SC2034 # STORE_WHY and STORE_DATA are the callers'.
+
+# shellcheck disable=SC2088 # shown to the person, never expanded
+STORE_KEY_SHOWN='~/.config/devops/deploy-reader.json'
+
+store_b64url() { /usr/bin/openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+store_no_answer() { if (($1 == 28)); then echo 'timed out after 20 s'; else echo 'the connection failed'; fi; }
+
+# store_read <entry> <version>: the version's payload, still base64, in
+# STORE_DATA for store_payload. On failure, the reason in STORE_WHY and
+# status 1 when the key is the problem, 2 when the store did not answer.
+store_read() {
+  local entry=$1 version=$2 key="$HOME/.config/devops/deploy-reader.json"
+  local token_url=https://oauth2.googleapis.com/token store_url=https://secretmanager.googleapis.com
+  local shown="$entry v$version" project email now claims unsigned signature answer code token
+  [[ $version =~ ^[0-9]+$ ]] || shown="$entry $version"
+  STORE_DATA='' STORE_WHY=''
+  if [[ -n ${DEPLOY_STORE_ENDPOINT:-} ]]; then
+    # A test's fake store, on loopback only, so no setting can send the
+    # signed assertion anywhere else.
+    if [[ ! $DEPLOY_STORE_ENDPOINT =~ ^http://(127\.0\.0\.1|localhost):[0-9]+$ ]]; then
+      STORE_WHY='DEPLOY_STORE_ENDPOINT is not a loopback address'
+      return 1
+    fi
+    token_url=$DEPLOY_STORE_ENDPOINT/token
+    store_url=$DEPLOY_STORE_ENDPOINT
+  fi
+  if [[ ! -f $key ]]; then
+    STORE_WHY="no deploy-reader key at $STORE_KEY_SHOWN (yours comes through LastPass)"
+    return 1
+  fi
+  project=$(/usr/bin/plutil -extract project_id raw -o - "$key" 2>/dev/null)
+  email=$(/usr/bin/plutil -extract client_email raw -o - "$key" 2>/dev/null)
+  if [[ -z $project || -z $email ]]; then
+    STORE_WHY="$STORE_KEY_SHOWN is not a service account key"
+    return 1
+  fi
+  now=$(date +%s)
+  claims="{\"iss\":\"$email\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"aud\":\"https://oauth2.googleapis.com/token\",\"iat\":$now,\"exp\":$((now + 3600))}"
+  unsigned="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | store_b64url).$(printf '%s' "$claims" | store_b64url)"
+  signature=$(printf '%s' "$unsigned" | /usr/bin/openssl dgst -sha256 -binary -sign <(/usr/bin/plutil -extract private_key raw -o - "$key" 2>/dev/null) 2>/dev/null | store_b64url)
+  if [[ -z $signature ]]; then
+    STORE_WHY="the key at $STORE_KEY_SHOWN could not sign"
+    return 1
+  fi
+
+  answer=$(printf '%s.%s' "$unsigned" "$signature" | /usr/bin/curl -s --max-time 20 -w '\n%{http_code}' \
+    --data-urlencode 'grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer' --data-urlencode 'assertion@-' "$token_url")
+  code=$?
+  if ((code)); then
+    STORE_WHY="$shown did not answer (token request $(store_no_answer "$code"))"
+    return 2
+  fi
+  code=${answer##*$'\n'}
+  if [[ $code != 200 ]]; then
+    STORE_WHY="$shown did not answer (token request refused, HTTP $code)"
+    return 2
+  fi
+  token=$(printf '%s' "${answer%$'\n'*}" | /usr/bin/plutil -extract access_token raw -o - - 2>/dev/null)
+  if [[ -z $token ]]; then
+    STORE_WHY="$shown did not answer (the token answer held no token)"
+    return 2
+  fi
+
+  answer=$(printf 'Authorization: Bearer %s\n' "$token" | /usr/bin/curl -s --max-time 20 -w '\n%{http_code}' -H @- \
+    "$store_url/v1/projects/$project/secrets/$entry/versions/$version:access")
+  code=$?
+  if ((code)); then
+    STORE_WHY="$shown did not answer ($(store_no_answer "$code"))"
+    return 2
+  fi
+  code=${answer##*$'\n'}
+  if [[ $code != 200 ]]; then
+    STORE_WHY="$shown did not answer (HTTP $code)"
+    return 2
+  fi
+  STORE_DATA=$(printf '%s' "${answer%$'\n'*}" | /usr/bin/plutil -extract payload.data raw -o - - 2>/dev/null)
+  if [[ -z $STORE_DATA ]]; then
+    STORE_WHY="$shown did not answer (the answer held no payload)"
+    return 2
+  fi
+}
+
+# The payload store_read fetched, decoded, on stdout.
+store_payload() { printf '%s' "$STORE_DATA" | /usr/bin/openssl base64 -d -A; }

@@ -16,6 +16,11 @@ endif
 # When set, the rsync media fast path is skipped — run-migration owns media.
 MIGRATION_ARGS ?=
 
+# pull-media exits with this when a stripped branch's deploy-reader key or the
+# store fails: that needs a person, so the pull stops instead of falling back
+# to the slow one. It runs without ddev, which turns every failure into 1.
+PULL_STOP = 75
+
 .PHONY: *
 
 all: develop
@@ -115,23 +120,33 @@ migration: ## Start Migration dialog to create new or run existing migrations
 pull-staging: ## Pull staging environment using WP Migrate Pro (MIGRATION_ARGS="--subsites=a,b ...")
 	@if [ -n "$(MIGRATION_ARGS)" ]; then \
 		$(KEEPAWAKE) ddev run-migration develop $(MIGRATION_ARGS); \
-	elif $(KEEPAWAKE) ddev pull-media develop 2>/dev/null; then \
-		echo "✓ Media synced via rsync"; \
-		$(KEEPAWAKE) ddev run-migration develop --skip-media; \
 	else \
-		echo "✗ Rsync failed, will sync media via WP Migrate Pro"; \
-		$(KEEPAWAKE) ddev run-migration develop; \
+		$(KEEPAWAKE) /bin/bash .ddev/commands/host/pull-media develop 2>/dev/null; pulled=$$?; \
+		if [ $$pulled -eq 0 ]; then \
+			echo "✓ Media synced via rsync"; \
+			$(KEEPAWAKE) ddev run-migration develop --skip-media; \
+		elif [ $$pulled -eq $(PULL_STOP) ]; then \
+			exit $$pulled; \
+		else \
+			echo "✗ Rsync failed, will sync media via WP Migrate Pro"; \
+			$(KEEPAWAKE) ddev run-migration develop; \
+		fi; \
 	fi
 
 pull-production: ## Pull production environment using WP Migrate Pro (MIGRATION_ARGS="--subsites=a,b ...")
 	@if [ -n "$(MIGRATION_ARGS)" ]; then \
 		$(KEEPAWAKE) ddev run-migration master $(MIGRATION_ARGS); \
-	elif $(KEEPAWAKE) ddev pull-media master 2>/dev/null; then \
-		echo "✓ Media synced via rsync"; \
-		$(KEEPAWAKE) ddev run-migration master --skip-media; \
 	else \
-		echo "✗ Rsync failed, will sync media via WP Migrate Pro"; \
-		$(KEEPAWAKE) ddev run-migration master; \
+		$(KEEPAWAKE) /bin/bash .ddev/commands/host/pull-media master 2>/dev/null; pulled=$$?; \
+		if [ $$pulled -eq 0 ]; then \
+			echo "✓ Media synced via rsync"; \
+			$(KEEPAWAKE) ddev run-migration master --skip-media; \
+		elif [ $$pulled -eq $(PULL_STOP) ]; then \
+			exit $$pulled; \
+		else \
+			echo "✗ Rsync failed, will sync media via WP Migrate Pro"; \
+			$(KEEPAWAKE) ddev run-migration master; \
+		fi; \
 	fi
 
 test: 

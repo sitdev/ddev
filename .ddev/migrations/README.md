@@ -48,9 +48,9 @@ Run a migration pull programmatically:
 
 ### `ddev pull-media <branch>`
 Sync media files via rsync (used by Makefile targets `make pull-staging` and `make pull-production`):
-- Requires SSH access and proper credentials
+- Requires SSH access, and for a branch whose password is in the deploy secret store, your deploy-reader key at `~/.config/devops/deploy-reader.json`
 - Much faster than WP Migrate Pro's built-in media transfer
-- Makefile targets automatically fall back to WP Migrate Pro if rsync fails
+- Makefile targets fall back to WP Migrate Pro if SSH or rsync fails, and stop if the key or the store does
 
 ## Adding Connections
 
