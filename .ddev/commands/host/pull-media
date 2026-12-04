@@ -14,7 +14,7 @@ validate_ssh_connection() {
 }
 
 # Exit script if not running on macOS
-[[ "$(uname)" != "Darwin" ]] && exit
+[[ "$(uname)" != "Darwin" ]] && exit 1
 
 # Consolidated check for required commands
 check_command_existence brew || exit
@@ -72,7 +72,7 @@ if [ -z "$selected_profile" ]; then
         read -p "Choose a deployment profile (or press enter to skip): " user_choice
 
         if [ -z "$user_choice" ]; then
-            exit
+            exit 1
         elif [[ $user_choice =~ ^[0-9]+$ ]] && [ "$user_choice" -le "${#deployment_profiles[@]}" ] && [ "$user_choice" -gt 0 ]; then
             selected_profile=${deployment_profiles[$((user_choice-1))]}
             break
@@ -96,8 +96,30 @@ eval $(grep -m1 "^export.*WEBROOT" "$selected_directory/build.txt")
 # Validate SSH connection
 validate_ssh_connection "$temporary_directory" "${USER}@${HOST}" || exit
 
-# Syncing content using rsync and sshpass
-sshpass -p "${PASS}" rsync -rvh --size-only --delete \
+# A stripped branch's password is in the deploy secret store, at the version
+# build.txt's marker line pins. A key or store failure exits STORE_STOP, the
+# Makefile's PULL_STOP, saying why on stdout, since the Makefile hides stderr.
+STORE_STOP=75
+store_marker='^# store: (deploy-[A-Za-z0-9_-]+) v([1-9][0-9]*)[[:space:]]*$'
+if ! grep -q "^export.*PASS" "$selected_directory/build.txt" &&
+  [[ "$(grep -m1 '^# store:' "$selected_directory/build.txt")" =~ $store_marker ]]; then
+  entry=${BASH_REMATCH[1]}
+  version=${BASH_REMATCH[2]}
+  # shellcheck source=.ddev/commands/host/.store-reader
+  source "$(dirname "${BASH_SOURCE[0]}")/.store-reader"
+  store_read "$entry" "$version"
+  case $? in
+    0) ;;
+    1) echo "✗ pull-media: $STORE_WHY. Nothing was pulled."; exit $STORE_STOP ;;
+    *) echo "✗ pull-media: $STORE_WHY. Nothing was pulled; ddev run-migration $selected_profile is the slow full pull."; exit $STORE_STOP ;;
+  esac
+  PASS=$(store_payload | /usr/bin/plutil -extract exports.PASS raw -o - - 2>/dev/null)
+  [[ -n "$PASS" ]] || { echo "pull-media: $entry v$version holds no PASS" >&2; exit 1; }
+fi
+
+# Syncing content using rsync, with sshpass reading the password from the
+# environment so that no command line holds it
+SSHPASS="$PASS" sshpass -e rsync -rvh --size-only --delete \
   --exclude "uploads/wp-sync-db" \
   --exclude "uploads/cache" \
   --exclude "uploads/backu*" \
