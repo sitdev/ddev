@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+
+## Description: Copy local wp-content/uploads to a non-production deployment profile with rsync (adds and updates, never deletes)
+## Usage: push-media [profile]
+## Example: "ddev push-media develop"
+
+exec /bin/bash "$(dirname "${BASH_SOURCE[0]}")/.media-sync" push "$@"

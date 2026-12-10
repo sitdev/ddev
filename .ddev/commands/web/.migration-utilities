@@ -133,6 +133,23 @@ prompt_choose() {
   fi
 }
 
+# The `wp migrate` subcommand is only registered when the plugin is active.
+ensure_migrate_plugin_ready() {
+  if ! wp plugin is-installed wp-migrate-db-pro --url="${DDEV_PRIMARY_URL}" >/dev/null 2>&1; then
+    echo ""
+    echo "✗ Error: wp-migrate-db-pro is not installed."
+    echo ""
+    echo "  Run 'make' or 'ddev composer install' from the project root to install"
+    echo "  Composer dependencies, then try again."
+    echo ""
+    exit 1
+  fi
+  if ! wp plugin is-active wp-migrate-db-pro --url="${DDEV_PRIMARY_URL}" >/dev/null 2>&1; then
+    echo "Activating wp-migrate-db-pro plugin..."
+    wp plugin activate wp-migrate-db-pro --url="${DDEV_PRIMARY_URL}" >/dev/null
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # Domain derivation
 # ---------------------------------------------------------------------------
@@ -157,6 +174,30 @@ derive_root_domain() {
 # ---------------------------------------------------------------------------
 # Connection config
 # ---------------------------------------------------------------------------
+
+# resolve_connection_key <name> — the connections.json key to use for <name>:
+# itself when present, else its other-convention alias (develop/staging,
+# master/production), else <name> unchanged for the caller's not-found error.
+resolve_connection_key() {
+  local name="$1" alias=""
+  case "$name" in
+    develop) alias=staging ;;
+    staging) alias=develop ;;
+    master) alias=production ;;
+    production) alias=master ;;
+  esac
+  if [ -n "$alias" ] && [ -f "$CONNECTIONS_FILE" ] &&
+    ! jq -e --arg k "$name" 'has($k)' "$CONNECTIONS_FILE" >/dev/null 2>&1 &&
+    jq -e --arg k "$alias" 'has($k)' "$CONNECTIONS_FILE" >/dev/null 2>&1; then
+    printf '%s\n' "$alias"
+  else
+    printf '%s\n' "$name"
+  fi
+}
+
+is_production_key() {
+  [ "$1" = master ] || [ "$1" = production ]
+}
 
 # load_connection <branch> — populate CONN_* globals from connections.json.
 # root_domain may be absent (derived later); dashed_admin_paths defaults to
