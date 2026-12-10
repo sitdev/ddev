@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+
+# .media-sync <pull|push> [profile]: rsync wp-content/uploads between this
+# checkout and a deployment profile's server. Run by pull-media and push-media.
+
+direction=$1
+shift
+case "$direction" in
+  pull) fallback="ddev run-migration" ;;
+  push) fallback="ddev run-push" ;;
+  *) echo "Usage: .media-sync <pull|push> [profile]" >&2; exit 1 ;;
+esac
+
+is_production_profile() { [[ $1 == master || $1 == main || $1 == production ]]; }
+
+# Function to check if a given command exists
+check_command_existence() {
+  command -v "$1" &>/dev/null
+}
+
+# Function to validate SSH connection using a custom config
+validate_ssh_connection() {
+  local ssh_config_file="$1/config/host-config"
+  # Run a no-op: with no command, a key that can log in opens an interactive
+  # shell whose output goes into the pipe, and the script hangs silently.
+  [[ -f "$ssh_config_file" ]] && ssh -n -o BatchMode=yes -o ConnectTimeout=2 -v -F "$ssh_config_file" "$2" true 2>&1 | grep -q "Connection established."
+}
+
+# Exit script if not running on macOS
+[[ "$(uname)" != "Darwin" ]] && exit 1
+
+# Consolidated check for required commands
+check_command_existence brew || exit
+check_command_existence git || exit
+
+# Clone the repository to a temporary directory
+temporary_directory=$(mktemp -d)
+cleanup_temporary_directory() { rm -rf "$temporary_directory"; }
+trap cleanup_temporary_directory EXIT INT TERM
+
+git clone git@github.com:sitdev/workflow-support.git "$temporary_directory" &>/dev/null || exit
+
+# Ensure sshpass is installed using Brew
+check_command_existence sshpass || { brew tap esolitos/ipa && brew install esolitos/ipa/sshpass &>/dev/null; }
+
+# Function to retrieve the repository name
+get_repository_name() {
+  basename -s .git "$(git config --get remote.origin.url)" 2>/dev/null || exit
+}
+
+repository_name=$(get_repository_name)
+repository_config_directory="$temporary_directory/config/$repository_name"
+
+# Check if the repository configuration directory exists
+[[ -d "$repository_config_directory" ]] || exit
+
+# Listing deployment profiles; production is never a push target
+deployment_profiles=()
+for profile_directory in "$repository_config_directory"/*/; do
+  profile=$(basename "$profile_directory")
+  [[ $direction == push ]] && is_production_profile "$profile" && continue
+  deployment_profiles+=("$profile")
+done
+
+# Check if a command line argument is provided and valid
+selected_profile=""
+if [ "$#" -gt 0 ]; then
+    for profile in "${deployment_profiles[@]}"; do
+        if [ "$1" == "$profile" ]; then
+            selected_profile="$1"
+            break
+        fi
+    done
+
+    # If argument was provided but not found, exit with error
+    if [ -z "$selected_profile" ]; then
+        if [[ $direction == push ]] && is_production_profile "$1"; then
+            echo "Error: pushing media to '$1' is disabled for safety." >&2
+            exit 1
+        fi
+        echo "Error: Profile '$1' not found" >&2
+        echo "Available profiles: ${deployment_profiles[*]}" >&2
+        exit 1
+    fi
+fi
+
+# Displaying deployment profiles and handling user input if no valid argument was provided
+if [ -z "$selected_profile" ]; then
+    for i in "${!deployment_profiles[@]}"; do
+        echo "$((i+1))) ${deployment_profiles[i]}"
+    done
+
+    while true; do
+        read -p "Choose a deployment profile (or press enter to skip): " user_choice
+
+        if [ -z "$user_choice" ]; then
+            exit 1
+        elif [[ $user_choice =~ ^[0-9]+$ ]] && [ "$user_choice" -le "${#deployment_profiles[@]}" ] && [ "$user_choice" -gt 0 ]; then
+            selected_profile=${deployment_profiles[$((user_choice-1))]}
+            break
+        else
+            exit
+        fi
+    done
+fi
+
+selected_directory="$repository_config_directory/$selected_profile"
+
+# Verify the presence of build.txt
+[[ -f "$selected_directory/build.txt" ]] || exit
+
+# Reading required variables from build.txt
+eval $(grep -m1 "^export.*HOST" "$selected_directory/build.txt")
+eval $(grep -m1 "^export.*USER" "$selected_directory/build.txt")
+eval $(grep -m1 "^export.*PASS" "$selected_directory/build.txt")
+eval $(grep -m1 "^export.*WEBROOT" "$selected_directory/build.txt")
+
+# Validate SSH connection
+validate_ssh_connection "$temporary_directory" "${USER}@${HOST}" || exit
+
+# A stripped branch's password is in the deploy secret store, at the version
+# build.txt's marker line pins. A key or store failure exits STORE_STOP, the
+# Makefile's MEDIA_STOP, saying why on stdout, since the Makefile hides stderr.
+STORE_STOP=75
+store_marker='^# store: (deploy-[A-Za-z0-9_-]+) v([1-9][0-9]*)[[:space:]]*$'
+if ! grep -q "^export.*PASS" "$selected_directory/build.txt" &&
+  [[ "$(grep -m1 '^# store:' "$selected_directory/build.txt")" =~ $store_marker ]]; then
+  entry=${BASH_REMATCH[1]}
+  version=${BASH_REMATCH[2]}
+  # shellcheck source=.ddev/commands/host/.store-reader
+  source "$(dirname "${BASH_SOURCE[0]}")/.store-reader"
+  store_read "$entry" "$version"
+  case $? in
+    0) ;;
+    1) echo "✗ $direction-media: $STORE_WHY. Nothing was copied."; exit $STORE_STOP ;;
+    *) echo "✗ $direction-media: $STORE_WHY. Nothing was copied; $fallback $selected_profile is the slow full $direction."; exit $STORE_STOP ;;
+  esac
+  PASS=$(store_payload | /usr/bin/plutil -extract exports.PASS raw -o - - 2>/dev/null)
+  [[ -n "$PASS" ]] || { echo "$direction-media: $entry v$version holds no PASS" >&2; exit 1; }
+fi
+
+remote_uploads="${USER}@${HOST}:${WEBROOT}/wp-content/uploads"
+# A push never deletes: staging can hold uploads this checkout lacks, e.g.
+# after a database-only pull.
+if [[ $direction == pull ]]; then
+  transfer=(--delete "$remote_uploads" ./wp-content/)
+else
+  transfer=(./wp-content/uploads "${remote_uploads%/uploads}/")
+fi
+
+# Syncing content using rsync, with sshpass reading the password from the
+# environment so that no command line holds it
+SSHPASS="$PASS" sshpass -e rsync -rvh --size-only \
+  --exclude "uploads/wp-sync-db" \
+  --exclude "uploads/cache" \
+  --exclude "uploads/backu*" \
+  --exclude "uploads/js_composer" \
+  --exclude "uploads/gravity_forms" \
+  -e "ssh -F $temporary_directory/config/host-config" \
+  "${transfer[@]}"

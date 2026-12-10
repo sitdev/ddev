@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+
+## Description: Push the local database (and optionally media) to a non-production remote with WP Migrate Pro
+## Usage: run-push <branch> [--skip-media] [--yes] [--confirm-only]
+## Example: "ddev run-push develop --skip-media"
+
+set -euo pipefail
+
+CONNECTIONS_FILE=".conf/migrations/connections.json"
+BRANCH=""
+SKIP_MEDIA=false
+ASSUME_YES=false
+CONFIRM_ONLY=false
+# Distinct from a failed push so the menu can return quietly on a "no".
+CANCELLED=3
+
+source "$(dirname "${BASH_SOURCE[0]}")/.migration-utilities"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --skip-media) SKIP_MEDIA=true ;;
+    --yes) ASSUME_YES=true ;;
+    --confirm-only) CONFIRM_ONLY=true ;;
+    --help | -h)
+      echo "Usage: ddev run-push <branch> [--skip-media] [--yes] [--confirm-only]"
+      echo ""
+      echo "Push the local database, and media unless --skip-media, to a non-production"
+      echo "connection in $CONNECTIONS_FILE. Pushing to master/production is refused."
+      echo ""
+      echo "  --skip-media    Database only"
+      echo "  --yes           Don't ask for confirmation"
+      echo "  --confirm-only  Check the connection and ask, then exit without pushing"
+      echo ""
+      echo "Exit codes: 0 pushed (or confirmed) · 1 failed · $CANCELLED cancelled"
+      exit 0
+      ;;
+    -*)
+      echo "Error: Unknown option: $1" >&2
+      exit 1
+      ;;
+    *)
+      if [ -n "$BRANCH" ]; then
+        echo "Error: Too many arguments. Expected branch name only." >&2
+        exit 1
+      fi
+      BRANCH="$1"
+      ;;
+  esac
+  shift
+done
+
+if [ -z "$BRANCH" ]; then
+  echo "Usage: ddev run-push <branch> [--skip-media] [--yes] [--confirm-only]" >&2
+  exit 1
+fi
+
+BRANCH=$(resolve_connection_key "$BRANCH")
+
+if [ ! -f "$CONNECTIONS_FILE" ] || ! jq -e --arg k "$BRANCH" 'has($k)' "$CONNECTIONS_FILE" >/dev/null 2>&1; then
+  echo "Error: Connection '$BRANCH' not found." >&2
+  exit 1
+fi
+if is_production_key "$BRANCH"; then
+  echo "Error: pushing to '$BRANCH' is disabled for safety." >&2
+  exit 1
+fi
+
+load_connection "$BRANCH"
+
+what="database and media"
+warning="This will OVERWRITE the '$BRANCH' remote database ($CONN_URL) and copy local media to its uploads."
+if [ "$SKIP_MEDIA" = true ]; then
+  what="database"
+  warning="This will OVERWRITE the '$BRANCH' remote database ($CONN_URL)."
+fi
+
+if [ "$ASSUME_YES" != true ] && ! prompt_confirm "⚠️  $warning Continue?"; then
+  echo "Cancelled. No changes made."
+  exit $CANCELLED
+fi
+[ "$CONFIRM_ONLY" = true ] && exit 0
+
+ensure_migrate_plugin_ready
+
+# WP Migrate only transfers media when --media is passed; leaving it off
+# pushes the database alone.
+cmd=(wp "--require=$MIGRATION_LIB_DIR/.wpmdb-url-variants.php" migrate push "$CONN_URL" "$CONN_SECRET" "--url=${DDEV_PRIMARY_URL}")
+if [ "$SKIP_MEDIA" != true ]; then
+  cmd+=(--media=all)
+fi
+
+echo ""
+echo "Pushing $what to $CONN_LABEL..."
+if "${cmd[@]}"; then
+  echo ""
+  echo "✓ Pushed $what to $CONN_LABEL."
+else
+  echo "" >&2
+  echo "✗ Push failed." >&2
+  exit 1
+fi
