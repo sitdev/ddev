@@ -20,9 +20,10 @@ ddev run-migration master --skip-media  # Database only
 ```bash
 make pull-staging      # Pull develop environment with automatic rsync fallback
 make pull-production   # Pull master/production environment with automatic rsync fallback
+make push-staging      # Push local database and media to develop/staging with automatic rsync fallback
 ```
 
-These targets provide the best performance by attempting fast rsync for media first, then automatically falling back to WP Migrate Pro if SSH access is unavailable.
+These targets provide the best performance by attempting fast rsync for media first, then automatically falling back to WP Migrate Pro if SSH access is unavailable. A connection named either way (`develop`/`staging`, `master`/`production`) works.
 
 ## Configuration
 
@@ -46,8 +47,11 @@ Run a migration pull programmatically:
 - Use `--skip-media` flag for database-only pulls
 - Performs post-migration cleanup (deactivates cache plugins, restores wp-config.php)
 
-### `ddev pull-media <branch>`
-Sync media files via rsync (used by Makefile targets `make pull-staging` and `make pull-production`):
+### `ddev run-push <branch> [--skip-media]`
+Push the local database (and media unless `--skip-media`) to a non-production connection, after confirming.
+
+### `ddev pull-media <branch>` / `ddev push-media <branch>`
+Sync media files via rsync (used by the Makefile pull and push targets). A push only adds and updates files on the remote, never deletes, and refuses production:
 - Requires SSH access, and for a branch whose password is in the deploy secret store, your deploy-reader key at `~/.config/devops/deploy-reader.json`
 - Much faster than WP Migrate Pro's built-in media transfer
 - Makefile targets fall back to WP Migrate Pro if SSH or rsync fails, and stop if the key or the store does
